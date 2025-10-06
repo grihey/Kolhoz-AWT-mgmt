@@ -53,7 +53,7 @@ class UdpDeviceClient:
         self.recv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.recv_sock.bind((host_ip, host_port + 1))  # слушаем на host порту + 1
         self.recv_sock.settimeout(1.0)
-         self.recv_sock.setsockopt(socket.SOL_SOCKET, 25, interface.encode() + b'\0')
+        self.recv_sock.setsockopt(socket.SOL_SOCKET, 25, interface.encode() + b'\0')
 
         # история fifo
         self.fifo_history: List[List[int]] = []
