@@ -1,10 +1,27 @@
 import socket
 import time
-import select
 import numpy as np
 from typing import List, Dict
 import asyncio
 from pydantic import BaseModel
+import yaml
+
+
+class DACBoardConfig(BaseModel):
+    interface: str = "lo"
+    dst_ip: str = "127.0.0.1"
+    host_ip: str = "127.0.0.1"
+    channel_port: int = 1000
+    command_port: int = 2000
+    chunk_size: int = 1400
+    host_port: int = 3000
+
+    @classmethod
+    def load_from_yaml(cls, file_path: str) -> 'DACBoardConfig':
+        """Class method for loading configuration from YAML file"""
+        with open(file_path, 'r') as file:
+            config_data = yaml.safe_load(file)
+        return cls(**config_data)
 
 
 class FifoState(BaseModel):
@@ -19,44 +36,38 @@ class SysrefDataClass(BaseModel):
     sysref_counter: int
     fifo_dict: dict[int, FifoState]
 
-    # @field_validator("signature")
-    # @classmethod
-    # def validate_signature(self):
-    #     if self.signature != 'ARTIX-7':
-    #         raise ValueError(f"Неверная сигнатура: {self.signature}")
-
 
 class UdpDeviceClient:
     HELLO_SIGNATURE = b"ARTIX-7 RUN"
     BYE_SIGNATURE = b"ARTIX-7 STOP"
 
-    def __init__(self, interface: str, dst_ip: str, host_ip: str, channel_port: int, command_port: int = 2000,
-                 chunk_size: int = 1400,
-                 host_port: int = 3000):
-        self.interface = interface
-        self.dst_ip = dst_ip
-        self.channel_port = channel_port
-        self.command_port = command_port
-        self.host_ip = host_ip
-
-        self.chunk_size = chunk_size
+    def __init__(self, config: DACBoardConfig):
+        self.config = config
+        self.interface = config.interface
+        self.dst_ip = config.dst_ip
+        self.host_ip = config.host_ip
+        self.channel_port = config.channel_port
+        self.command_port = config.command_port
+        self.chunk_size = config.chunk_size
+        self.host_port = config.host_port
 
         # карта: канал -> порт
-        self.port_map: Dict[int, int] = {ch: channel_port + ch for ch in range(32)}
+        self.port_map: Dict[int, int] = {ch: self.channel_port + ch for ch in range(32)}
 
         # сокет для отправки
         self.send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.send_sock.setsockopt(socket.SOL_SOCKET, 25, interface.encode() + b'\0')
-        self.send_sock.bind((host_ip, host_port))
-
-        # сокет для приёма
-        self.recv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.recv_sock.bind((host_ip, host_port + 1))  # слушаем на host порту + 1
-        self.recv_sock.settimeout(1.0)
-        self.recv_sock.setsockopt(socket.SOL_SOCKET, 25, interface.encode() + b'\0')
+        self.send_sock.setsockopt(socket.SOL_SOCKET, 25, self.interface.encode() + b'\0')
+        self.send_sock.bind((self.host_ip, self.host_port))
 
         # история fifo
         self.fifo_history: List[List[int]] = []
+
+        # для асинхронного приема
+        self.receive_loop = None
+        self.receive_transport = None
+        self.latest_sysref_data = None
+        self.running = False
+        self.hello_received = asyncio.Event()  # Событие для ожидания ответа на HELLO
 
     def send_hello(self):
         self.send_sock.sendto(self.HELLO_SIGNATURE, (self.dst_ip, self.command_port))
@@ -80,132 +91,189 @@ class UdpDeviceClient:
             delay = 0.001
         return delay
 
-    def receive_data(self, timeout: float = 0.0):
-        """Проверить, не пришёл ли новый пакет с состоянием FIFO"""
-        data, addr = self.recv_sock.recvfrom(4096)
+    class UDPHandler(asyncio.DatagramProtocol):
+        def __init__(self, client):
+            self.client = client
 
-        if len(data) != 7 + 4 + 32 * 5:
-            raise ValueError(f"Ожидается 167 байт, получено {len(data)}")
+        def datagram_received(self, data, addr):
+            """Этот метод вызывается автоматически при получении данных"""
+            try:
+                if len(data) != 31:
+                    raise ValueError(f"Ожидается 31 байт, получено {len(data)}")
+                # Парсим данные
+                signature = data[0:7].decode('ascii')
+                fifo_dict = {}
+                sysref_counter = (data[7] << 24) | (data[8] << 16) | (data[9] << 8) | data[10]
 
-        # Проверяем сигнатуру
-        signature = data[0:7].decode('ascii')
-        fifo_dict = {}
-        sysref_counter = (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | (data[11])
+                # Парсим 32 FIFO
+                for fifo_index in range(1):
+                    pos = 7 + 4 + fifo_index * 5
+                    fifo_addr = data[pos]
+                    fifo_full = bool(data[pos + 1])
+                    fifo_empty = bool(data[pos + 2])
+                    fifo_count = (data[pos + 3] << 8) | data[pos + 4]
 
-        # parse 32 FIFO
-        for fifo_index in range(32):
-            pos = 7 + 4 + fifo_index * 5
+                    fifo_state = FifoState(
+                        fifo_addr=fifo_addr,
+                        fifo_full=fifo_full,
+                        fifo_empty=fifo_empty,
+                        fifo_count=fifo_count
+                    )
+                    fifo_dict[fifo_index] = fifo_state
+                #
+                #                     print(f'''signature={signature}
+                # sysref_counter={sysref_counter}
+                # fifo_addr={fifo_addr}
+                # fifo_full={fifo_full}
+                # fifo_empty={fifo_empty}
+                # fifo_count={fifo_count}''')
 
-            fifo_addr = data[pos]
-            fifo_full = bool(data[pos + 1])
-            fifo_empty = bool(data[pos + 2])
-            fifo_count = (data[pos + 3] << 8) | data[pos + 4]
+                # Сохраняем данные
+                self.client.latest_sysref_data = SysrefDataClass(
+                    signature=signature,
+                    sysref_counter=sysref_counter,
+                    fifo_dict=fifo_dict
+                )
 
-            fifo_state = FifoState(
-                fifo_addr=fifo_addr,
-                fifo_full=fifo_full,
-                fifo_empty=fifo_empty,
-                fifo_count=fifo_count
-            )
+                # Обновляем историю
+                fifo_counts = [state.fifo_count for state in fifo_dict.values()]
+                self.client.fifo_history.append(fifo_counts)
 
-            fifo_dict[fifo_index] = fifo_state
+                # Устанавливаем событие что получили ответ на HELLO
+                if not self.client.hello_received.is_set():
+                    self.client.hello_received.set()
+                    print(f"[HELLO_ACK] Получен ответ на HELLO-пакет: счетчик={sysref_counter}")
 
-        return SysrefDataClass(
-            signature=signature,
-            sysref_counter=sysref_counter,
-            fifo_dict=fifo_dict
+                print(f"[STATUS] Получен статус FIFO: счетчик={sysref_counter}, FIFO[0]={fifo_counts[0]}")
+
+            except Exception as e:
+                print(f"Ошибка при разборе пакета: {e}")
+
+    async def start_receiver(self):
+        """Запускаем поток приема через UDPHandler"""
+        loop = asyncio.get_running_loop()
+
+        # Создаем endpoint для приема
+        self.receive_transport, protocol = await loop.create_datagram_endpoint(
+            lambda: self.UDPHandler(self),
+            local_addr=(self.host_ip, self.host_port + 1)
         )
 
-        return None
+        # Настраиваем интерфейс
+        sock = self.receive_transport.get_extra_info('socket')
+        sock.setsockopt(socket.SOL_SOCKET, 25, self.interface.encode() + b'\0')
+        print(f"[RECEIVER] Приемник запущен на {self.host_ip}:{self.host_port + 1}")
 
-    def send_data_matrix(self, data_matrix: np.ndarray):
-        """
-        Отправка данных, заданных в виде массива формы (32, n).
-        Каждый ряд массива = канал.
-        """
+    async def send_data_matrix(self, data_matrix: np.ndarray):
+        """Поток отправки данных"""
         assert data_matrix.shape[0] == 32, "Должно быть 32 канала"
 
-        # Счётчики отправленных байт по каждому каналу
         positions = [0] * 32
-        n = data_matrix.shape[1]
-
         active = True
-        while active:
+
+        print("[SENDER] Начало отправки данных...")
+
+        while active and self.running:
             active = False
-            for ch in range(1):
+            for ch in range(1):  # По всем каналам
                 row = data_matrix[ch]
                 pos = positions[ch]
 
-                if pos >= len(row):  # данные для канала закончились
+                if pos >= len(row):
                     continue
 
                 active = True
-                # берём кусок данных
+                # Берем кусок данных
                 chunk = row[pos:pos + self.chunk_size].astype(np.int16).tobytes()
-                send_data = [b"" * 6].append(chunk)
                 positions[ch] += len(chunk)
 
-                # отправляем по порту соответствующего канала
+                # Отправляем
                 port = self.port_map[ch]
                 self.send_sock.sendto(chunk, (self.dst_ip, port))
-                print(f"[DATA] Канал {ch}, {len(chunk)} байт → порт {port}")
 
-                # проверяем fifo update во время отправки
-                sysref_data = self.receive_data(timeout=0.0)
+                if ch == 0:  # Логируем только первый канал
+                    print(f"[DATA] Канал {ch}, {len(chunk)} байт → порт {port}")
 
-                # регулируем темп
+                # Регулируем темп
                 delay = self.adjust_rate()
-                time.sleep(delay)
+                await asyncio.sleep(0.1)
 
-        print("[DATA] Все данные из матрицы отправлены")
+        print("[SENDER] Все данные отправлены")
 
-    def run(self, data_matrix: np.ndarray):
-        """
-        Основной цикл: ждём команду пользователя, потом sysref, потом отправка данных
-        """
-        while True:
-            cmd = input("Введите 'start' для начала передачи или 'quit' для выхода: ").strip()
+    async def wait_for_hello_response(self, timeout: float = 5.0):
+        """Ожидаем ответ на HELLO-пакет"""
+        print(f"[HELLO] Ожидаем ответ в течение {timeout} секунд...")
+        try:
+            await asyncio.wait_for(self.hello_received.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            print("[HELLO] Таймаут ожидания ответа на HELLO-пакет")
+            return False
+
+    async def run_async(self, data_matrix: np.ndarray):
+        """Асинхронный основной цикл"""
+        self.running = True
+
+        # Запускаем приемник
+        await self.start_receiver()
+
+        # Ждем команды пользователя
+        while self.running:
+            cmd = await asyncio.get_event_loop().run_in_executor(
+                None, input, "Введите 'start' для начала передачи или 'quit' для выхода: "
+            )
+
+            cmd = cmd.strip()
             if cmd == "quit":
                 print("Завершение работы.")
                 break
             if cmd != "start":
                 continue
 
+            # Сбрасываем событие перед отправкой HELLO
+            self.hello_received.clear()
+
+            # Отправляем HELLO
             self.send_hello()
+            time.sleep(3)
             self.send_hello()
-            sysref_data = self.receive_data(timeout=5.0)
-            if sysref_data is None:
-                print("Sysref is None")
+
+            # Ждем ответ на HELLO-пакет
+            hello_ack = await self.wait_for_hello_response(timeout=5.0)
+
+            if not hello_ack:
+                print("[ERROR] Не получен ответ на HELLO-пакет. Прерываем отправку.")
                 continue
 
-            self.send_data_matrix(data_matrix.copy())
+            # После получения ответа на HELLO запускаем отправку данных
+            print("[SUCCESS] Получен ответ на HELLO, начинаем отправку данных...")
+            await self.send_data_matrix(data_matrix.copy())
             print("[DONE] Все данные переданы")
+            self.running = False
+        self.__del__()
+
+    def run(self, data_matrix: np.ndarray):
+        """Синхронный запуск"""
+        asyncio.run(self.run_async(data_matrix))
 
     def __del__(self):
-        self.send_bye()
-        self.recv_sock.close()
-        self.send_sock.close()
-
-    # class UDPHandler(asyncio.DatagramProtocol):
-    #
-    #     def datagram_received(self, data, addr):
-    #         print(f"[INTERRUPT] Получено: {data} от {addr}")
-    #         # тут можно сделать реакцию (например, изменить глобальный state)
-    #
-    # async def interrupt_listener(self):
-    #     loop = asyncio.get_running_loop()
-    #     transport, protocol = await loop.create_datagram_endpoint(
-    #         lambda: self.UDPHandler(),
-    #         local_addr=("127.0.0.1", 5001)
-    #     )
+        self.running = False
+        if self.receive_transport:
+            self.receive_transport.close()
+        if self.send_sock:
+            self.send_bye()
+            self.send_bye()
+            self.send_bye()
+            self.send_bye()
+            self.send_sock.close()
 
 
 if __name__ == "__main__":
-    # пример генерации тестовых данных (32 канала, по 64 значений int16)
-    test_data = np.zeros((32, 64), dtype=np.int16)
+    # пример генерации тестовых данных
+    test_data = np.zeros((32, 100), dtype=np.int16)
     for ch in range(32):
-        test_data[ch] = np.arange(0, 16383, 256, dtype=np.int16)
+        test_data[ch] = np.arange(0, 100, 1, dtype=np.int16)
 
-    client = UdpDeviceClient(interface="enp1s0f0np0", host_ip="10.0.0.11",
-                             dst_ip="10.0.0.10", channel_port=1000, command_port=2000)
+    config = DACBoardConfig.load_from_yaml("DACBoardConfig.yaml")
+    client = UdpDeviceClient(config)
     client.run(test_data)
