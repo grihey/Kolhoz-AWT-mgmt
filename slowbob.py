@@ -5,6 +5,7 @@ from typing import List, Dict
 import asyncio
 from pydantic import BaseModel
 import yaml
+import datetime
 
 
 class DACBoardConfig(BaseModel):
@@ -15,6 +16,7 @@ class DACBoardConfig(BaseModel):
     command_port: int = 2000
     chunk_size: int = 1400
     host_port: int = 3000
+    wake: bool = False
 
     @classmethod
     def load_from_yaml(cls, file_path: str) -> 'DACBoardConfig':
@@ -38,8 +40,8 @@ class SysrefDataClass(BaseModel):
 
 
 class UdpDeviceClient:
-    HELLO_SIGNATURE = b"ARTIX-7 RUN"
-    BYE_SIGNATURE = b"ARTIX-7 STOP"
+    HELLO_SIGNATURE = b"ARTIX-7 RUN 012345678987654321"
+    BYE_SIGNATURE = b"ARTIX-7 STOP 012345678987654321"
 
     def __init__(self, config: DACBoardConfig):
         self.config = config
@@ -50,6 +52,8 @@ class UdpDeviceClient:
         self.command_port = config.command_port
         self.chunk_size = config.chunk_size
         self.host_port = config.host_port
+        self.wake = config.wake
+        self.start_time = 0
 
         # карта: канал -> порт
         self.port_map: Dict[int, int] = {ch: self.channel_port + ch for ch in range(32)}
@@ -94,6 +98,7 @@ class UdpDeviceClient:
     class UDPHandler(asyncio.DatagramProtocol):
         def __init__(self, client):
             self.client = client
+            self.start_time = datetime.datetime.now()
 
         def datagram_received(self, data, addr):
             """Этот метод вызывается автоматически при получении данных"""
@@ -120,8 +125,8 @@ class UdpDeviceClient:
                         fifo_count=fifo_count
                     )
                     fifo_dict[fifo_index] = fifo_state
-                #
-                #                     print(f'''signature={signature}
+
+                #     print(f'''signature={signature}
                 # sysref_counter={sysref_counter}
                 # fifo_addr={fifo_addr}
                 # fifo_full={fifo_full}
@@ -144,7 +149,9 @@ class UdpDeviceClient:
                     self.client.hello_received.set()
                     print(f"[HELLO_ACK] Получен ответ на HELLO-пакет: счетчик={sysref_counter}")
 
-                print(f"[STATUS] Получен статус FIFO: счетчик={sysref_counter}, FIFO[0]={fifo_counts[0]}")
+                print(
+                    f"[STATUS] Получен статус FIFO: счетчик={sysref_counter},"
+                    f" FIFO[0]={fifo_counts[0]}, ts : {(datetime.datetime.now() - self.start_time).total_seconds()}")
 
             except Exception as e:
                 print(f"Ошибка при разборе пакета: {e}")
@@ -171,7 +178,9 @@ class UdpDeviceClient:
         positions = [0] * 32
         active = True
 
+        sent_packets = 0
         print("[SENDER] Начало отправки данных...")
+        self.start_time = datetime.datetime.now()
 
         while active and self.running:
             active = False
@@ -189,16 +198,23 @@ class UdpDeviceClient:
 
                 # Отправляем
                 port = self.port_map[ch]
+                sent_packets += 1
                 self.send_sock.sendto(chunk, (self.dst_ip, port))
+                await asyncio.sleep(0)
 
-                if ch == 0:  # Логируем только первый канал
-                    print(f"[DATA] Канал {ch}, {len(chunk)} байт → порт {port}")
+                print(
+                    f"[DATA] Канал {ch}, {len(chunk)} байт → порт {port},"
+                    f" ts : {(datetime.datetime.now() - self.start_time).total_seconds()}")
 
                 # Регулируем темп
-                delay = self.adjust_rate()
-                await asyncio.sleep(0.1)
+                # delay = self.adjust_rate()
+                # await asyncio.sleep(2)
 
         print("[SENDER] Все данные отправлены")
+        print('---------------------')
+        print((datetime.datetime.now() - self.start_time).total_seconds())
+        print('---------------------')
+        print(f"sent : {sent_packets}")
 
     async def wait_for_hello_response(self, timeout: float = 5.0):
         """Ожидаем ответ на HELLO-пакет"""
@@ -211,13 +227,13 @@ class UdpDeviceClient:
             return False
 
     async def run_async(self, data_matrix: np.ndarray):
-        """Асинхронный основной цикл"""
         self.running = True
-
-        # Запускаем приемник
         await self.start_receiver()
 
-        # Ждем команды пользователя
+        if self.wake:
+            self.send_hello()
+            await asyncio.sleep(3)
+
         while self.running:
             cmd = await asyncio.get_event_loop().run_in_executor(
                 None, input, "Введите 'start' для начала передачи или 'quit' для выхода: "
@@ -230,27 +246,26 @@ class UdpDeviceClient:
             if cmd != "start":
                 continue
 
-            # Сбрасываем событие перед отправкой HELLO
             self.hello_received.clear()
-
-            # Отправляем HELLO
-            self.send_hello()
-            time.sleep(3)
             self.send_hello()
 
-            # Ждем ответ на HELLO-пакет
             hello_ack = await self.wait_for_hello_response(timeout=5.0)
-
             if not hello_ack:
                 print("[ERROR] Не получен ответ на HELLO-пакет. Прерываем отправку.")
                 continue
 
-            # После получения ответа на HELLO запускаем отправку данных
             print("[SUCCESS] Получен ответ на HELLO, начинаем отправку данных...")
-            await self.send_data_matrix(data_matrix.copy())
+
+            # Создаём задачу отправки (она не блокирует приём пакетов)
+            sender_task = asyncio.create_task(self.send_data_matrix(data_matrix.copy()))
+
+            # Пока идёт передача, параллельно ждём, пока она завершится
+            await sender_task
+
             print("[DONE] Все данные переданы")
-            self.running = False
-        self.__del__()
+            self.send_bye()
+
+        self.running = False
 
     def run(self, data_matrix: np.ndarray):
         """Синхронный запуск"""
@@ -262,17 +277,17 @@ class UdpDeviceClient:
             self.receive_transport.close()
         if self.send_sock:
             self.send_bye()
-            self.send_bye()
-            self.send_bye()
-            self.send_bye()
             self.send_sock.close()
+
+        print('---------------------')
+        print((datetime.datetime.now() - self.start_time.now()).total_seconds())
 
 
 if __name__ == "__main__":
     # пример генерации тестовых данных
-    test_data = np.zeros((32, 100), dtype=np.int16)
-    for ch in range(32):
-        test_data[ch] = np.arange(0, 100, 1, dtype=np.int16)
+    test_data = np.zeros((32, 1400 * 1000 * 100), dtype=np.int16)
+    for ch in range(1):
+        test_data[ch] = np.arange(0, 1400 * 1000 * 100, 1, dtype=np.int16)
 
     config = DACBoardConfig.load_from_yaml("DACBoardConfig.yaml")
     client = UdpDeviceClient(config)
