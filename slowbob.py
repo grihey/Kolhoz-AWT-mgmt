@@ -25,6 +25,10 @@ class DACBoardConfig(BaseModel):
             config_data = yaml.safe_load(file)
         return cls(**config_data)
 
+class TestChanData(BaseModel):
+    size: int
+    minval: int
+    maxval: int
 
 class FifoState(BaseModel):
     fifo_addr: int
@@ -32,12 +36,10 @@ class FifoState(BaseModel):
     fifo_empty: bool
     fifo_count: int
 
-
 class SysrefDataClass(BaseModel):
     signature: str
     sysref_counter: int
     fifo_dict: dict[int, FifoState]
-
 
 class UdpDeviceClient:
     HELLO_SIGNATURE = b"ARTIX-7 RUN 012345678987654321"
@@ -184,7 +186,7 @@ class UdpDeviceClient:
 
         while active and self.running:
             active = False
-            for ch in range(1):  # По всем каналам
+            for ch in range(1):  # !!! dont forget to return 32 chan logic
                 row = data_matrix[ch]
                 pos = positions[ch]
 
@@ -257,6 +259,7 @@ class UdpDeviceClient:
             print("[SUCCESS] Получен ответ на HELLO, начинаем отправку данных...")
 
             # Создаём задачу отправки (она не блокирует приём пакетов)
+            # .copy() burdens performance a lot. Can we avoid to use copy?
             sender_task = asyncio.create_task(self.send_data_matrix(data_matrix.copy()))
 
             # Пока идёт передача, параллельно ждём, пока она завершится
@@ -268,7 +271,7 @@ class UdpDeviceClient:
         self.running = False
 
     def run(self, data_matrix: np.ndarray):
-        """Синхронный запуск"""
+        """Синронный запуск"""
         asyncio.run(self.run_async(data_matrix))
 
     def __del__(self):
@@ -282,12 +285,36 @@ class UdpDeviceClient:
         print('---------------------')
         print((datetime.datetime.now() - self.start_time.now()).total_seconds())
 
+''' Generates data for one channel with specified range and size.
+    Remember that function implies dtype of result array as uint16
+'''
+def generate_chan_data(size: int, minval: int, maxval: int):
+    dots_in_period = maxval + 1
+    one_period = np.linspace(minval, maxval, dots_in_period, dtype=np.uint16)
+    repeats = size // dots_in_period
+    remainder = size % dots_in_period
+    data = np.tile(one_period, repeats)
+    if remainder > 0:
+        data = np.concatenate((data, one_period[:remainder]))
+    return data
+
+def prepare_test_data(chan_dict):
+    for i in chan_dict:
+        test_data[i] = generate_chan_data(
+                        chan_dict[i].size,
+                        chan_dict[i].minval,
+                        chan_dict[i].maxval)
 
 if __name__ == "__main__":
     # пример генерации тестовых данных
-    test_data = np.zeros((32, 1400 * 1000 * 100), dtype=np.int16)
-    for ch in range(1):
-        test_data[ch] = np.arange(0, 1400 * 1000 * 100, 1, dtype=np.int16)
+    chan_dict = {
+            0:   TestChanData(size = 1400 * 1000 * 100, minval = 0, maxval = 16383),
+            16:  TestChanData(size = 1400 * 1000 * 100, minval = 2048, maxval = 8192),
+    }
+    test_data = prepare_test_data(chan_dict)
+    #np.zeros((32, 1400 * 1000 * 100), dtype=np.int16)
+    #for ch in range(1):
+    #    test_data[ch] = np.arange(0, 1400 * 1000 * 100, 1, dtype=np.int16)
 
     config = DACBoardConfig.load_from_yaml("DACBoardConfig.yaml")
     client = UdpDeviceClient(config)
