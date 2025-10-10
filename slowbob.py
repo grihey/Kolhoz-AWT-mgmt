@@ -1,11 +1,13 @@
-import socket
 import time
 import numpy as np
-from typing import List, Dict
+import socket
 import asyncio
-from pydantic import BaseModel
 import yaml
 import datetime
+import atexit
+
+from pydantic import BaseModel
+from typing import List, Dict
 
 
 class DACBoardConfig(BaseModel):
@@ -165,6 +167,7 @@ class UdpDeviceClient:
         # Создаем endpoint для приема
         self.receive_transport, protocol = await loop.create_datagram_endpoint(
             lambda: self.UDPHandler(self),
+            # TODO: magic number. substitute on smth like "sysref recv port"
             local_addr=(self.host_ip, self.host_port + 1)
         )
 
@@ -175,7 +178,7 @@ class UdpDeviceClient:
 
     async def send_data_matrix(self, data_matrix: np.ndarray):
         """Поток отправки данных"""
-        assert data_matrix.shape[0] == 32, "Должно быть 32 канала"
+        assert len(data_matrix) == 32, "Должно быть 32 канала"
 
         positions = [0] * 32
         active = True
@@ -186,7 +189,7 @@ class UdpDeviceClient:
 
         while active and self.running:
             active = False
-            for ch in range(1):  # !!! dont forget to return 32 chan logic
+            for ch in range(32):  # !!! dont forget to return 32 chan logic
                 row = data_matrix[ch]
                 pos = positions[ch]
 
@@ -237,6 +240,7 @@ class UdpDeviceClient:
             await asyncio.sleep(3)
 
         while self.running:
+            self.send_bye()
             cmd = await asyncio.get_event_loop().run_in_executor(
                 None, input, "Введите 'start' для начала передачи или 'quit' для выхода: "
             )
@@ -299,11 +303,13 @@ def generate_chan_data(size: int, minval: int, maxval: int):
     return data
 
 def prepare_test_data(chan_dict):
+    test_data = [[] for _ in range(32)]
     for i in chan_dict:
         test_data[i] = generate_chan_data(
                         chan_dict[i].size,
                         chan_dict[i].minval,
                         chan_dict[i].maxval)
+    return test_data
 
 if __name__ == "__main__":
     # пример генерации тестовых данных
@@ -312,10 +318,11 @@ if __name__ == "__main__":
             16:  TestChanData(size = 1400 * 1000 * 100, minval = 2048, maxval = 8192),
     }
     test_data = prepare_test_data(chan_dict)
-    #np.zeros((32, 1400 * 1000 * 100), dtype=np.int16)
-    #for ch in range(1):
-    #    test_data[ch] = np.arange(0, 1400 * 1000 * 100, 1, dtype=np.int16)
 
     config = DACBoardConfig.load_from_yaml("DACBoardConfig.yaml")
     client = UdpDeviceClient(config)
+    atexit.register(cleanup, client)
     client.run(test_data)
+
+def cleanup(udpclient):
+    udpclient.send_bye()
