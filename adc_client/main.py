@@ -21,7 +21,10 @@ logger = logging.getLogger("adc_client")
 async def run_with_config(cfg: AppConfig) -> None:
     # Prepare UDP receiver first to ensure we don't miss early packets
     transport, _protocol, queue = await create_udp_receiver(
-        local_ip=cfg.host.ip, local_port=cfg.host.port, filter_ip=cfg.rx.expected_from_ip or cfg.device.ip
+        local_ip=cfg.host.ip,
+        local_port=cfg.host.port,
+        filter_ip=cfg.rx.expected_from_ip or cfg.device.ip,
+        interface=cfg.host.interface,
     )
 
     try:

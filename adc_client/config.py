@@ -8,10 +8,19 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class EndpointConfig(BaseModel):
-    """Network endpoint definition: IP address and UDP port."""
+    """Network endpoint definition: IP address and UDP port.
+
+    Optionally includes a Linux interface name to bind the socket to a
+    specific physical interface (SO_BINDTODEVICE), affecting both send and
+    receive on the bound socket.
+    """
 
     ip: str = Field(description="IPv4 address or hostname")
     port: int = Field(ge=1, le=65535, description="UDP port number")
+    interface: Optional[str] = Field(
+        default=None,
+        description="Linux interface name to bind socket to (e.g., 'eth0')",
+    )
 
     @field_validator("ip")
     @classmethod

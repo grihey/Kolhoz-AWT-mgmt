@@ -4,6 +4,8 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Optional, Tuple, List
+import socket
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -53,18 +55,72 @@ class UdpReceiverProtocol(asyncio.DatagramProtocol):
             logger.info("UDP connection closed cleanly")
 
 
+def _set_bind_to_device(sock: socket.socket, interface: str) -> None:
+    """Bind socket to a specific Linux interface using SO_BINDTODEVICE.
+
+    Requires CAP_NET_RAW/root. Raises on error; caller should decide how to handle.
+    """
+    # Linux-specific; value 25 is SO_BINDTODEVICE on Linux
+    if not sys.platform.startswith("linux"):
+        raise OSError("SO_BINDTODEVICE is only supported on Linux")
+    opt = getattr(socket, "SO_BINDTODEVICE", 25)
+    # Kernel expects a null-terminated bytes interface name
+    sock.setsockopt(socket.SOL_SOCKET, opt, interface.encode() + b"\0")
+
+
 async def create_udp_receiver(
     local_ip: str,
     local_port: int,
     filter_ip: Optional[str] = None,
+    interface: Optional[str] = None,
 ) -> tuple[asyncio.DatagramTransport, UdpReceiverProtocol, "asyncio.Queue[ReceivedPacket]"]:
-    """Create a UDP receiver bound to local_ip:local_port."""
+    """Create a UDP receiver bound to local_ip:local_port.
+
+    If interface is provided, the underlying socket is bound to the given
+    Linux interface (SO_BINDTODEVICE), affecting both receive and send via
+    the returned transport.
+    """
     loop = asyncio.get_running_loop()
     queue: "asyncio.Queue[ReceivedPacket]" = asyncio.Queue()
-    transport, protocol = await loop.create_datagram_endpoint(
-        lambda: UdpReceiverProtocol(queue=queue, filter_ip=filter_ip),
-        local_addr=(local_ip, local_port),
-    )
+
+    if interface:
+        # Create and configure socket manually so we can set SO_BINDTODEVICE
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        except OSError:
+            # Not critical; continue without reuse
+            pass
+        # Bind to device before address bind
+        try:
+            _set_bind_to_device(sock, interface)
+            logger.info("Bound UDP socket to interface '%s' via SO_BINDTODEVICE", interface)
+        except PermissionError as exc:
+            # Explicit and actionable error message
+            sock.close()
+            raise PermissionError(
+                f"Insufficient privileges to bind socket to interface '{interface}'. "
+                f"Run as root or grant CAP_NET_RAW (original error: {exc})."
+            ) from exc
+        except Exception as exc:
+            sock.close()
+            # Enforce interface binding when requested
+            raise OSError(
+                f"Failed to bind socket to interface '{interface}' via SO_BINDTODEVICE: {exc}"
+            ) from exc
+
+        # Bind address/port
+        sock.bind((local_ip, local_port))
+        transport, protocol = await loop.create_datagram_endpoint(
+            lambda: UdpReceiverProtocol(queue=queue, filter_ip=filter_ip),
+            sock=sock,
+        )
+    else:
+        transport, protocol = await loop.create_datagram_endpoint(
+            lambda: UdpReceiverProtocol(queue=queue, filter_ip=filter_ip),
+            local_addr=(local_ip, local_port),
+        )
+
     return transport, protocol, queue
 
 
@@ -160,3 +216,24 @@ async def send_payload_via_transport(
     """Send a single payload datagram via an existing UDP transport."""
     logger.info("Sending control payload to %s:%s (%d bytes)", remote_ip, remote_port, len(payload))
     transport.sendto(payload, (remote_ip, remote_port))
+
+
+def bind_transport_to_interface(
+    transport: asyncio.DatagramTransport, interface: Optional[str]
+) -> None:
+    """Bind an existing transport's socket to a Linux interface if provided.
+
+    This is a convenience in case a transport was created without a custom socket.
+    If the interface is set, attempts SO_BINDTODEVICE on the underlying socket.
+    """
+    if not interface:
+        return
+    sock = transport.get_extra_info("socket")
+    if not isinstance(sock, socket.socket):
+        logger.warning("Transport has no socket to bind to device")
+        return
+    try:
+        _set_bind_to_device(sock, interface)
+        logger.info("Bound existing transport to interface '%s' via SO_BINDTODEVICE", interface)
+    except Exception as exc:
+        logger.warning("Failed to bind transport to interface '%s': %s", interface, exc)
