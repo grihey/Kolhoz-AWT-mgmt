@@ -1,0 +1,27 @@
+# Example configuration for the async ADC UDP client
+host:
+  ip: "0.0.0.0"       # Local bind IP (host machine)
+  port: 5006           # Local UDP port to listen on
+
+device:
+  ip: "192.168.1.50"  # ADC board IP
+  port: 5005           # ADC board UDP port
+
+# Payload to send to the board (see build_vcu118_payload)
+tx:
+  frame_size: 1024     # bytes per frame (0..65535)
+  num_frames: 100      # number of frames expected (0..4294967295)
+  regim: 1             # 0..255
+  mode: 0              # 0..255
+  threshold: 0         # 0..255
+
+# Receive behavior
+rx:
+  timeout_sec: 10.0
+  verify_frame_size: false
+  # If omitted, defaults to device.ip
+  expected_from_ip: "192.168.1.50"
+
+plot:
+  enabled: true
+  output_path: "adc_plot.png"
