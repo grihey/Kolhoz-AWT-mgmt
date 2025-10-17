@@ -1,11 +1,15 @@
 # Example configuration for the async ADC UDP client
 host:
-  ip: "0.0.0.0"       # Local bind IP (host machine)
-  port: 5006           # Local UDP port to listen on
+  ip: "0.0.0.0"       # Local bind IP for receiving (host machine)
+  port: 5006           # Local UDP port to listen for responses
 
 device:
   ip: "192.168.1.50"  # ADC board IP
-  port: 5005           # ADC board UDP port
+  port: 5005           # ADC board UDP port for responses
+
+tx_endpoint:
+  ip: "0.0.0.0"       # Local bind IP for sending commands
+  port: 5007           # Local UDP port for sending commands
 
 # Payload to send to the board (see build_vcu118_payload)
 tx:

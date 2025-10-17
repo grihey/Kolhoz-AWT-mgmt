@@ -52,9 +52,10 @@ class PlotConfig(BaseModel):
 class AppConfig(BaseModel):
     """Top-level application configuration parsed from YAML."""
 
-    host: EndpointConfig = Field(description="Local UDP bind address/port (host machine)")
-    device: EndpointConfig = Field(description="Remote ADC board UDP address/port")
+    host: EndpointConfig = Field(description="Local UDP bind address/port for receiving (host machine)")
+    device: EndpointConfig = Field(description="Remote ADC board UDP address/port for receiving")
     tx: TxConfig
+    tx_endpoint: EndpointConfig = Field(description="Local UDP bind address/port for sending commands")
     rx: RxConfig = Field(default_factory=RxConfig)
     plot: PlotConfig = Field(default_factory=PlotConfig)
 

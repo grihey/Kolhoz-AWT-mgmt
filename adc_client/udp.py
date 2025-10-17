@@ -154,6 +154,19 @@ async def receive_n_frames(
     return aggregated
 
 
+async def create_udp_sender(
+    local_ip: str,
+    local_port: int,
+) -> tuple[asyncio.DatagramTransport, asyncio.DatagramProtocol]:
+    """Create a UDP sender bound to local_ip:local_port."""
+    loop = asyncio.get_running_loop()
+    transport, protocol = await loop.create_datagram_endpoint(
+        asyncio.DatagramProtocol,
+        local_addr=(local_ip, local_port),
+    )
+    return transport, protocol
+
+
 async def send_payload_via_transport(
     transport: asyncio.DatagramTransport, remote_ip: str, remote_port: int, payload: bytes
 ) -> None:
