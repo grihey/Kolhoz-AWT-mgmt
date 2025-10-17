@@ -17,7 +17,8 @@ class DACBoardConfig(BaseModel):
     channel_port: int = 1000
     command_port: int = 2000
     chunk_size: int = 1400
-    host_port: int = 3000
+    host_tx_port: int = 3000
+    host_rx_port: int = 3001
     wake: bool = False
 
     @classmethod
@@ -55,7 +56,8 @@ class UdpDeviceClient:
         self.channel_port = config.channel_port
         self.command_port = config.command_port
         self.chunk_size = config.chunk_size
-        self.host_port = config.host_port
+        self.host_tx_port = config.host_tx_port
+        self.host_rx_port = config.host_rx_port
         self.wake = config.wake
         self.start_time = 0
 
@@ -65,7 +67,7 @@ class UdpDeviceClient:
         # сокет для отправки
         self.send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.send_sock.setsockopt(socket.SOL_SOCKET, 25, self.interface.encode() + b'\0')
-        self.send_sock.bind((self.host_ip, self.host_port))
+        self.send_sock.bind((self.host_ip, self.host_tx_port))
 
         # история fifo
         self.fifo_history: List[List[int]] = []
@@ -167,14 +169,13 @@ class UdpDeviceClient:
         # Создаем endpoint для приема
         self.receive_transport, protocol = await loop.create_datagram_endpoint(
             lambda: self.UDPHandler(self),
-            # TODO: magic number. substitute on smth like "sysref recv port"
-            local_addr=(self.host_ip, self.host_port + 1)
+            local_addr=(self.host_ip, self.host_rx_port)
         )
 
         # Настраиваем интерфейс
         sock = self.receive_transport.get_extra_info('socket')
         sock.setsockopt(socket.SOL_SOCKET, 25, self.interface.encode() + b'\0')
-        print(f"[RECEIVER] Приемник запущен на {self.host_ip}:{self.host_port + 1}")
+        print(f"[RECEIVER] Приемник запущен на {self.host_ip}:{self.host_rx_port}")
 
     async def send_data_matrix(self, data_matrix: np.ndarray):
         """Поток отправки данных"""
