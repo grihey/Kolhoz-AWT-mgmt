@@ -4,5 +4,6 @@ host_ip: "10.0.0.11"
 channel_port: 1000
 command_port: 2000
 chunk_size: 500
-host_port: 3000
+host_tx_port: 3000
+host_rx_port: 3001
 wake : 0
