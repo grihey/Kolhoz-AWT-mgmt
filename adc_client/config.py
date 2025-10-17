@@ -8,11 +8,10 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class EndpointConfig(BaseModel):
-    """Network endpoint definition: IP address and UDP port.
+    """Network endpoint definition: IP address and UDP port for the device.
 
-    Optionally includes a Linux interface name to bind the socket to a
-    specific physical interface (SO_BINDTODEVICE), affecting both send and
-    receive on the bound socket.
+    Optionally includes a Linux interface name; however, for the local host
+    we use a dedicated HostConfig with separate TX/RX ports.
     """
 
     ip: str = Field(description="IPv4 address or hostname")
@@ -58,10 +57,31 @@ class PlotConfig(BaseModel):
     output_path: str = Field(default="adc_plot.png")
 
 
+class HostConfig(BaseModel):
+    """Local host configuration with separate RX and TX ports.
+
+    interface (Linux only) binds all socket ops on the created sockets to a
+    specific physical interface (SO_BINDTODEVICE).
+    """
+
+    ip: str = Field(description="Local IPv4 address or hostname to bind")
+    rx_port: int = Field(ge=1, le=65535, description="Local UDP port to receive on")
+    tx_port: int = Field(ge=1, le=65535, description="Local UDP port to send from")
+    interface: Optional[str] = Field(
+        default=None,
+        description="Linux interface name to bind sockets to (e.g., 'eth0')",
+    )
+
+    @field_validator("ip")
+    @classmethod
+    def _strip_ip(cls, value: str) -> str:
+        return value.strip()
+
+
 class AppConfig(BaseModel):
     """Top-level application configuration parsed from YAML."""
 
-    host: EndpointConfig = Field(description="Local UDP bind address/port (host machine)")
+    host: HostConfig = Field(description="Local host bind address and TX/RX ports")
     device: EndpointConfig = Field(description="Remote ADC board UDP address/port")
     tx: TxConfig
     rx: RxConfig = Field(default_factory=RxConfig)

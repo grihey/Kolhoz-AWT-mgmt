@@ -124,6 +124,51 @@ async def create_udp_receiver(
     return transport, protocol, queue
 
 
+async def create_udp_sender(
+    local_ip: str,
+    local_port: int,
+    interface: Optional[str] = None,
+) -> asyncio.DatagramTransport:
+    """Create a UDP sender transport bound to local_ip:local_port.
+
+    If interface is provided, bind the underlying socket to the Linux interface
+    via SO_BINDTODEVICE. Returns an asyncio.DatagramTransport suitable for sendto.
+    """
+    loop = asyncio.get_running_loop()
+
+    if interface:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        except OSError:
+            pass
+        try:
+            _set_bind_to_device(sock, interface)
+            logger.info("Bound UDP sender to interface '%s' via SO_BINDTODEVICE", interface)
+        except PermissionError as exc:
+            sock.close()
+            raise PermissionError(
+                f"Insufficient privileges to bind socket to interface '{interface}'. "
+                f"Run as root or grant CAP_NET_RAW (original error: {exc})."
+            ) from exc
+        except Exception as exc:
+            sock.close()
+            raise OSError(
+                f"Failed to bind sender socket to interface '{interface}': {exc}"
+            ) from exc
+
+        sock.bind((local_ip, local_port))
+        transport, _protocol = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, sock=sock
+        )
+    else:
+        transport, _protocol = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, local_addr=(local_ip, local_port)
+        )
+
+    return transport
+
+
 def parse_adc_packet(packet: bytes) -> tuple[int, int, int, bytes]:
     """
     Parse ADC packet.

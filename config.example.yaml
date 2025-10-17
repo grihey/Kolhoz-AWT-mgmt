@@ -1,7 +1,8 @@
 # Example configuration for the async ADC UDP client
 host:
   ip: "0.0.0.0"       # Local bind IP (host machine)
-  port: 5006           # Local UDP port to listen on
+  rx_port: 5006        # Local UDP port to listen on
+  tx_port: 5007        # Local UDP port to send from
   # Optional: bind to a specific Linux interface for all socket ops
   # Requires Linux and appropriate privileges (CAP_NET_RAW or root)
   # interface: "eth0"
