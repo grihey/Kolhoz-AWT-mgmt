@@ -8,7 +8,7 @@ from typing import List
 from .config import AppConfig, load_config
 from .payload import build_vcu118_payload
 from .plotting import plot_channels
-from .udp import create_udp_receiver, receive_n_frames, send_payload_via_transport
+from .udp import create_udp_receiver, create_udp_sender, receive_n_frames, send_payload_via_transport
 
 
 logging.basicConfig(
@@ -20,8 +20,13 @@ logger = logging.getLogger("adc_client")
 
 async def run_with_config(cfg: AppConfig) -> None:
     # Prepare UDP receiver first to ensure we don't miss early packets
-    transport, _protocol, queue = await create_udp_receiver(
+    rx_transport, _rx_protocol, queue = await create_udp_receiver(
         local_ip=cfg.host.ip, local_port=cfg.host.port, filter_ip=cfg.rx.expected_from_ip or cfg.device.ip
+    )
+
+    # Prepare UDP sender for sending commands
+    tx_transport, _tx_protocol = await create_udp_sender(
+        local_ip=cfg.tx_endpoint.ip, local_port=cfg.tx_endpoint.port
     )
 
     try:
@@ -46,14 +51,15 @@ async def run_with_config(cfg: AppConfig) -> None:
             )
         )
         send_task = asyncio.create_task(
-            send_payload_via_transport(transport, cfg.device.ip, cfg.device.port, payload)
+            send_payload_via_transport(tx_transport, cfg.device.ip, cfg.device.port, payload)
         )
 
         channels = await recv_task
         await send_task  # ensure any send errors surface
 
     finally:
-        transport.close()
+        rx_transport.close()
+        tx_transport.close()
 
     # Validate channel lengths for non-empty channels
     non_empty_lengths = {len(ch) for ch in channels if len(ch) > 0}
