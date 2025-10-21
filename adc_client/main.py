@@ -80,11 +80,16 @@ async def run_with_config(cfg: AppConfig) -> None:
         lengths_str = ", ".join(sorted(str(x) for x in non_empty_lengths))
         raise ValueError(f"Channel lengths mismatch across non-empty channels: {lengths_str}")
 
+    await send_channels(channels)
+
     # Plot if enabled
     if cfg.plot.enabled:
         plot_channels(channels, output_path=cfg.plot.output_path)
         logger.info("Saved plot to %s", cfg.plot.output_path)
 
+async def send_channels(channels: list[list[int]]) -> None:
+    logger.info("send_channels was called")
+    pass
 
 def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Async UDP client for custom ADC board")
