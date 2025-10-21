@@ -37,6 +37,7 @@ class UdpReceiverProtocol(asyncio.DatagramProtocol):
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
         ip, port = addr
+        logger.info("received")
         if self.filter_ip and ip != self.filter_ip:
             logger.debug("Ignoring datagram from unexpected ip %s", ip)
             return
@@ -186,11 +187,17 @@ def parse_adc_packet(packet: bytes) -> tuple[int, int, int, bytes]:
         raise ValueError("ADC packet too short (<4 bytes)")
     if packet[0] != 0x00 or packet[1] != 0x00:
         raise ValueError("ADC packet header prefix mismatch (expected 0x00,0x00)")
-    meta = packet[2]
+    meta = packet[3]
     channel_index = (meta >> 4) & 0x0F
     adc_index = meta & 0x0F
-    pcb_id = packet[3]
-    samples = packet[4:]
+    pcb_id = packet[4]
+    samples = packet[5:]
+    logger.info("meta %i", meta)
+    logger.info("meta %i", meta)
+    logger.info("ch_idx %i", channel_index)
+    logger.info("adc_index %i", adc_index)
+    logger.info("pcb_id %i", pcb_id)
+    logger.info(samples)
     return channel_index, adc_index, pcb_id, samples
 
 
@@ -218,6 +225,7 @@ async def receive_n_frames(
     deadline = loop.time() + timeout_sec
 
     while received < expected_frames:
+        logger.info("getting packet from queue")
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise asyncio.TimeoutError(

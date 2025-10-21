@@ -8,15 +8,15 @@ def build_vcu118_payload(
 ) -> bytes:
     """
     Формирует бинарный payload в формате:
-    [17 байт ASCII "vcu118 frame size"]
+    [12 байт ASCII "vcu118 frame"]
     [2 байта frame_size]
     [4 байта num_frames]
     [1 байт regim]
     [1 байт mode]
     [1 байт threshold]
     """
-    header = b"vcu118 frame size"  # ровно 17 байт
-    if len(header) != 17:
+    header = b"vcu118 frame"  # ровно 17 байт
+    if len(header) != 12:
         raise ValueError("Header must be exactly 17 bytes long")
 
     # Проверим диапазоны значений
@@ -29,5 +29,5 @@ def build_vcu118_payload(
             raise ValueError(f"{name} must fit in 1 byte (0..255)")
 
     # Сборка payload в big-endian порядке
-    payload = struct.pack("!17sHIBBB", header, frame_size, num_frames, regim, mode, threshold)
+    payload = struct.pack("!12sHIBBB", header, frame_size, num_frames, regim, mode, threshold)
     return payload
